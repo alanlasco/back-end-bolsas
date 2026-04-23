@@ -1,21 +1,7 @@
 console.log("controlador de pacientes");
 const db = require("../db/db");
-const fs = require("fs");
-const path = require("path");
 
 const index = (req, res) => {
-  const sql = "SELECT * FROM autores";
-  db.query(sql, (error, rows) => {
-    if (error) {
-      return res.status(500).json({ error: "Intente mas tarde" });
-    }
-    res.json(rows);
-  });
-};
-
-const show = (req, res) => {
-  const { id } = req.params;
-
   const sql = `
     SELECT 
       p.*,
@@ -27,6 +13,27 @@ const show = (req, res) => {
       s.polvo_cicatrizante,
       s.bolsas_urostomia,
       s.cateter_uretral
+    FROM patients p
+    LEFT JOIN patient_supplies s 
+      ON p.id = s.patient_id
+  `;
+
+  db.query(sql, (error, rows) => {
+    if (error) {
+      return res.status(500).json({ error: "Intente mas tarde" });
+    }
+
+    res.json(rows);
+  });
+};
+
+const show = (req, res) => {
+  const { id } = req.params;
+
+  const sql = `
+    SELECT 
+      p.*,
+      s.*
     FROM patients p
     LEFT JOIN patient_supplies s 
       ON p.id = s.patient_id
@@ -52,36 +59,67 @@ const store = (req, res) => {
     nombre,
     orden_compra,
     es_lejos,
+
+    estado = "activo",
+    motivo_baja = null,
+    fecha_baja = null,
+
     prescripcion_inicio,
     prescripcion_vencimiento,
+
+    bolsas_abiertas = 0,
+    bolsas_cerradas = 0,
+    colo_convexas = 0,
+    ileo_convexas = 0,
+    crema = 0,
+    polvo_cicatrizante = 0,
+    bolsas_urostomia = 0,
+    cateter_uretral = 0,
   } = req.body;
 
-  const conn = db; // si usás pool, esto cambia (después lo vemos)
+  if (!dni || !nombre) {
+    return res.status(400).json({ error: "dni y nombre son obligatorios" });
+  }
 
-  conn.beginTransaction((err) => {
+  db.beginTransaction((err) => {
     if (err) {
       return res.status(500).json({ error: "Error iniciando transacción" });
     }
 
     const sqlPatient = `
       INSERT INTO patients 
-      (dni, nombre, orden_compra, es_lejos, prescripcion_inicio, prescripcion_vencimiento)
-      VALUES (?, ?, ?, ?, ?, ?)
+      (
+        dni,
+        nombre,
+        orden_compra,
+        es_lejos,
+        estado,
+        motivo_baja,
+        fecha_baja,
+        prescripcion_inicio,
+        prescripcion_vencimiento
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
 
-    conn.query(
+    db.query(
       sqlPatient,
       [
         dni,
         nombre,
-        orden_compra || 0,
-        es_lejos || 0,
-        prescripcion_inicio || null,
-        prescripcion_vencimiento || null,
+        orden_compra ?? 0,
+        es_lejos ?? 0,
+
+        estado,
+        motivo_baja,
+        fecha_baja,
+
+        prescripcion_inicio ?? null,
+        prescripcion_vencimiento ?? null,
       ],
       (error, result) => {
         if (error) {
-          return conn.rollback(() => {
+          return db.rollback(() => {
             res.status(500).json({ error: "Error creando paciente" });
           });
         }
@@ -89,31 +127,45 @@ const store = (req, res) => {
         const patientId = result.insertId;
 
         const sqlSupplies = `
-          INSERT INTO patient_supplies (patient_id)
-          VALUES (?)
+          INSERT INTO patient_supplies (
+            patient_id,
+            bolsas_abiertas,
+            bolsas_cerradas,
+            colo_convexas,
+            ileo_convexas,
+            crema,
+            polvo_cicatrizante,
+            bolsas_urostomia,
+            cateter_uretral
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         `;
 
-        conn.query(sqlSupplies, [patientId], (error2) => {
-          if (error2) {
-            return conn.rollback(() => {
-              res.status(500).json({ error: "Error creando insumos" });
-            });
-          }
-
-          conn.commit((err) => {
-            if (err) {
-              return conn.rollback(() => {
-                res.status(500).json({ error: "Error al guardar" });
+        db.query(
+          sqlSupplies,
+          [
+            patientId,
+            bolsas_abiertas,
+            bolsas_cerradas,
+            colo_convexas,
+            ileo_convexas,
+            crema,
+            polvo_cicatrizante,
+            bolsas_urostomia,
+            cateter_uretral,
+          ],
+          (error2) => {
+            if (error2) {
+              return db.rollback(() => {
+                res.status(500).json({ error: "Error creando insumos" });
               });
             }
 
-            res.status(201).json({
-              id: patientId,
-              dni,
-              nombre,
+            db.commit(() => {
+              res.status(201).json({ id: patientId });
             });
-          });
-        });
+          },
+        );
       },
     );
   });
@@ -127,10 +179,14 @@ const update = (req, res) => {
     nombre,
     orden_compra,
     es_lejos,
+
+    estado,
+    motivo_baja,
+    fecha_baja,
+
     prescripcion_inicio,
     prescripcion_vencimiento,
 
-    // supplies
     bolsas_abiertas,
     bolsas_cerradas,
     colo_convexas,
@@ -153,8 +209,14 @@ const update = (req, res) => {
         nombre = ?,
         orden_compra = ?,
         es_lejos = ?,
+
+        estado = ?,
+        motivo_baja = ?,
+        fecha_baja = ?,
+
         prescripcion_inicio = ?,
         prescripcion_vencimiento = ?
+
       WHERE id = ?
     `;
 
@@ -163,10 +225,16 @@ const update = (req, res) => {
       [
         dni,
         nombre,
-        orden_compra || 0,
-        es_lejos || 0,
-        prescripcion_inicio || null,
-        prescripcion_vencimiento || null,
+        orden_compra ?? 0,
+        es_lejos ?? 0,
+
+        estado ?? "activo",
+        motivo_baja ?? null,
+        fecha_baja ?? null,
+
+        prescripcion_inicio ?? null,
+        prescripcion_vencimiento ?? null,
+
         id,
       ],
       (error, result) => {
@@ -183,31 +251,41 @@ const update = (req, res) => {
         }
 
         const sqlSupplies = `
-          UPDATE patient_supplies
-          SET
-            bolsas_abiertas = ?,
-            bolsas_cerradas = ?,
-            colo_convexas = ?,
-            ileo_convexas = ?,
-            crema = ?,
-            polvo_cicatrizante = ?,
-            bolsas_urostomia = ?,
-            cateter_uretral = ?
-          WHERE patient_id = ?
+          INSERT INTO patient_supplies (
+            patient_id,
+            bolsas_abiertas,
+            bolsas_cerradas,
+            colo_convexas,
+            ileo_convexas,
+            crema,
+            polvo_cicatrizante,
+            bolsas_urostomia,
+            cateter_uretral
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON DUPLICATE KEY UPDATE
+            bolsas_abiertas = VALUES(bolsas_abiertas),
+            bolsas_cerradas = VALUES(bolsas_cerradas),
+            colo_convexas = VALUES(colo_convexas),
+            ileo_convexas = VALUES(ileo_convexas),
+            crema = VALUES(crema),
+            polvo_cicatrizante = VALUES(polvo_cicatrizante),
+            bolsas_urostomia = VALUES(bolsas_urostomia),
+            cateter_uretral = VALUES(cateter_uretral)
         `;
 
         db.query(
           sqlSupplies,
           [
-            bolsas_abiertas || 0,
-            bolsas_cerradas || 0,
-            colo_convexas || 0,
-            ileo_convexas || 0,
-            crema || 0,
-            polvo_cicatrizante || 0,
-            bolsas_urostomia || 0,
-            cateter_uretral || 0,
             id,
+            bolsas_abiertas ?? 0,
+            bolsas_cerradas ?? 0,
+            colo_convexas ?? 0,
+            ileo_convexas ?? 0,
+            crema ?? 0,
+            polvo_cicatrizante ?? 0,
+            bolsas_urostomia ?? 0,
+            cateter_uretral ?? 0,
           ],
           (error2) => {
             if (error2) {
@@ -216,14 +294,8 @@ const update = (req, res) => {
               });
             }
 
-            db.commit((err) => {
-              if (err) {
-                return db.rollback(() => {
-                  res.status(500).json({ error: "Error al guardar" });
-                });
-              }
-
-              res.json({ id, ...req.body });
+            db.commit(() => {
+              res.json({ id });
             });
           },
         );
@@ -279,7 +351,7 @@ const destroy = (req, res) => {
 module.exports = {
   index,
   show,
-  update,
   store,
+  update,
   destroy,
 };

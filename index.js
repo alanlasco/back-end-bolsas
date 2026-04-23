@@ -1,26 +1,21 @@
 const express = require("express");
-const router = express.Router();
 const app = express();
 require("dotenv").config();
-app.use(express.static("public"));
 
 const cors = require("cors");
 
-// Habilitar CORS para todas las rutas
+// middlewares
 app.use(cors());
-
 app.use(express.json());
+app.use(express.static("public"));
 
-//te agregue la ruta de autores
-
-app.use("/plataformas", require("./routes/plataformas.router"));
-app.use("/autores", require("./routes/autores.router"));
-app.use("/juegos", require("./routes/juegos.router"));
-app.use("/libros", require("./routes/libros.router"));
+// rutas
+app.use("/pacientes", require("./routes/pacientes.router"));
 app.use("/auth", require("./routes/auth.router"));
 
+// puerto
 const PORT = 3000;
 
-app.listen(PORT, () => console.log(`http://localhost:${PORT}`));
-
-module.exports = router;
+app.listen(PORT, () => {
+  console.log(`http://localhost:${PORT}`);
+});
